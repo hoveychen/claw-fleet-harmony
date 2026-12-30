@@ -2059,6 +2059,8 @@ struct DecisionImage {
   // 'loading' | 'ok' | 'error'
   @State private status: string = 'loading';
 
+  private loadGen: number = 0;
+
   private tk(): ColorTokens {
     return themeTokens(this.resolvedTheme);
   }
@@ -2067,7 +2069,15 @@ struct DecisionImage {
     this.load();
   }
 
+  aboutToDisappear(): void {
+    this.loadGen++;
+    if (this.pm) {
+      this.pm.release().catch((_e: Object) => {});
+    }
+  }
+
   private async load(): Promise<void> {
+    const gen = ++this.loadGen;
     const client = this.client;
     if (!client) {
       this.status = 'error';
@@ -2078,12 +2088,29 @@ struct DecisionImage {
       const params: AssetParams = { id: this.requestId, qidx: `q${this.qidx}`, rel: this.name };
       // Asset bytes are MB-scale over a phone link; use a generous timeout.
       const a = await client.request<AssetResp>('decision_asset', params, 60000);
-      const bytes = new util.Base64Helper().decodeSync(a.base64);
+      if (gen !== this.loadGen) {
+        return;
+      }
+      const bytes = await new util.Base64Helper().decode(a.base64);
+      if (gen !== this.loadGen) {
+        return;
+      }
       const src = image.createImageSource(bytes.buffer);
-      this.pm = await src.createPixelMap();
-      this.status = 'ok';
+      try {
+        const pm = await src.createPixelMap();
+        if (gen !== this.loadGen) {
+          await pm.release();
+          return;
+        }
+        this.pm = pm;
+        this.status = 'ok';
+      } finally {
+        await src.release().catch((_e: Object) => {});
+      }
     } catch (e) {
-      this.status = 'error';
+      if (gen === this.loadGen) {
+        this.status = 'error';
+      }
     }
   }
 
