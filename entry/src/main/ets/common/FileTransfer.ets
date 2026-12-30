@@ -9,7 +9,7 @@
 ///
 /// ArkTS shape notes: relay params / picker options are declared interfaces or
 /// SDK classes (never Record literals); base64 goes through util.Base64Helper;
-/// bytes move via the sync fileIo API (files are capped at 10 MiB).
+/// attachment reads and encoding are asynchronous (10 MiB per file).
 
 import { common } from '@kit.AbilityKit';
 import { picker, fileIo as fs, fileUri } from '@kit.CoreFileKit';
@@ -68,22 +68,24 @@ export async function pickAndUploadAttachments(
   const out: Attachment[] = [];
   const b64 = new util.Base64Helper();
   for (const uri of uris) {
-    const file = fs.openSync(uri, fs.OpenMode.READ_ONLY);
+    const file = await fs.open(uri, fs.OpenMode.READ_ONLY);
+    let ab: ArrayBuffer;
     try {
-      const stat = fs.statSync(file.fd);
+      const stat = await fs.stat(file.fd);
       if (stat.size > MAX_UPLOAD_BYTES) {
         promptAction.showToast({ message: t('「{0}」超过 10 MB 上限，已跳过', baseName(uri)), duration: 2500 });
         continue;
       }
-      const ab = new ArrayBuffer(stat.size);
-      fs.readSync(file.fd, ab);
-      const name = baseName(uri);
-      const params: UploadParams = { name, base64: b64.encodeToStringSync(new Uint8Array(ab)) };
-      const resp = await client.request<UploadResp>('upload_attachment', params);
-      out.push({ name, path: resp.path });
+      ab = new ArrayBuffer(stat.size);
+      await fs.read(file.fd, ab);
     } finally {
-      fs.closeSync(file);
+      await fs.close(file);
     }
+    const name = baseName(uri);
+    const base64 = await b64.encodeToString(new Uint8Array(ab));
+    const params: UploadParams = { name, base64 };
+    const resp = await client.request<UploadResp>('upload_attachment', params);
+    out.push({ name, path: resp.path });
   }
   return out;
 }
